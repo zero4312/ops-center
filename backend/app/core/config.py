@@ -41,6 +41,8 @@ class Settings:
     # 开关机后状态回刷的轮询间隔（秒）；云 start/stop 为异步，需轮询至落定
     REFRESH_POLL_INTERVAL: int = int(_env("OPS_REFRESH_POLL_INTERVAL", "60") or 60)
     MAX_WORKERS: int = int(_env("OPS_MAX_WORKERS", "8") or 8)
+    # ECS 启停的账号级 QPS 上限（每个云账号独立计数，规避云厂商限流）
+    ECS_QPS: float = float(_env("OPS_ECS_QPS", "5") or 5)
 
     # ---------- 目录 ----------
     BASE_DIR: Path = BASE_DIR

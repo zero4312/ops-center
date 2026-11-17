@@ -41,6 +41,24 @@ _ORDER_WEIGHT = {
 # RDS 串行锁：规避云厂商 QPS 限制（如阿里云 RDS 10 QPS）
 _rds_lock = threading.Lock()
 
+# ECS 账号级 QPS 节流：同一云账号下的启停调用按固定最小间隔放行，
+# 不同账号互不阻塞。批量开机时 8 个并发线程会同时打向同一账号，
+# 触发账号级限流（错误码常被 SDK 包装成 Forbidden.* 前缀），故在此平滑。
+_ECS_MIN_INTERVAL = 1.0 / max(settings.ECS_QPS, 0.1)
+_ecs_throttle_lock = threading.Lock()
+_ecs_last_call: dict[int, float] = {}
+
+
+def _throttle_ecs(account_id: int) -> None:
+    """预约本账号下一次允许的调用时刻并等待，保证账号级 QPS 不被超过。"""
+    with _ecs_throttle_lock:
+        now = time.monotonic()
+        scheduled = max(now, _ecs_last_call.get(account_id, 0.0) + _ECS_MIN_INTERVAL)
+        _ecs_last_call[account_id] = scheduled
+    wait = scheduled - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -243,6 +261,8 @@ def _run_item(action: str, item_id: int) -> None:
                 with _rds_lock:
                     request_id = _invoke()
             else:
+                # ECS 账号级 QPS 节流：批量开机时避免击穿账号级限流
+                _throttle_ecs(account.id)
                 request_id = _invoke()
         except ProviderError as exc:
             item.status = ItemStatus.FAILED.value
