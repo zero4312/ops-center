@@ -697,27 +697,59 @@
                 </el-table>
             </div>
 
-            <div class="oc-card">
-                <h3 style="margin:0 0 12px;font-size:15px">最近执行记录</h3>
-                <el-table :data="logs" border size="small" stripe>
-                    <el-table-column label="策略" prop="policy_name" min-width="150" show-overflow-tooltip />
-                    <el-table-column label="触发时间" width="170">
-                        <template #default="{ row }">{{ fmtTime(row.fired_at) }}</template>
-                    </el-table-column>
-                    <el-table-column label="状态" width="100">
-                        <template #default="{ row }">
-                            <el-tag size="small" :type="(taskStatusMeta[row.status] || {}).type">{{ (taskStatusMeta[row.status] || {}).text || row.status }}</el-tag>
-                        </template>
-                    </el-table-column>
-                    <el-table-column label="成功/失败/跳过" width="130">
-                        <template #default="{ row }">
-                            <span class="text-success">{{ row.succeed }}</span> /
-                            <span class="text-danger">{{ row.failed }}</span> /
-                            <span class="text-muted">{{ row.skipped }}</span>
-                        </template>
-                    </el-table-column>
-                    <el-table-column label="备注" prop="message" min-width="200" show-overflow-tooltip />
-                </el-table>
+            <div style="display:flex;gap:16px;align-items:stretch">
+                <div class="oc-card" style="flex:1;min-width:0">
+                    <h3 style="margin:0 0 12px;font-size:15px">最近执行记录</h3>
+                    <el-table :data="logs" border size="small" stripe v-loading="logsLoading">
+                        <el-table-column label="策略" prop="policy_name" min-width="140" show-overflow-tooltip />
+                        <el-table-column label="触发时间" width="150">
+                            <template #default="{ row }">{{ fmtTime(row.fired_at) }}</template>
+                        </el-table-column>
+                        <el-table-column label="状态" width="95">
+                            <template #default="{ row }">
+                                <el-tag size="small" :type="(taskStatusMeta[row.status] || {}).type">{{ (taskStatusMeta[row.status] || {}).text || row.status }}</el-tag>
+                            </template>
+                        </el-table-column>
+                        <el-table-column label="成功/失败/跳过" width="120">
+                            <template #default="{ row }">
+                                <span class="text-success">{{ row.succeed }}</span> /
+                                <span class="text-danger">{{ row.failed }}</span> /
+                                <span class="text-muted">{{ row.skipped }}</span>
+                            </template>
+                        </el-table-column>
+                        <el-table-column label="备注" prop="message" min-width="160" show-overflow-tooltip />
+                    </el-table>
+                    <div class="pager-bar">
+                        <el-pagination background layout="total, prev, pager, next" :total="logsTotal"
+                                       v-model:current-page="logsPage" :page-size="20" @current-change="loadLogs" />
+                    </div>
+                </div>
+
+                <div class="oc-card" style="flex:1;min-width:0">
+                    <h3 style="margin:0 0 12px;font-size:15px">归档记录<span class="text-muted" style="font-size:12px;font-weight:400;margin-left:8px">（终止期限已过的策略）</span></h3>
+                    <el-table :data="archivedRows" border size="small" stripe v-loading="archivedLoading">
+                        <el-table-column label="策略名称" prop="name" min-width="150" show-overflow-tooltip />
+                        <el-table-column label="动作" width="90">
+                            <template #default="{ row }">
+                                <el-tag size="small" :type="row.action === 'start' ? 'success' : 'danger'">{{ row.action_label }}</el-tag>
+                            </template>
+                        </el-table-column>
+                        <el-table-column label="终止期限" width="150">
+                            <template #default="{ row }">{{ fmtTime(row.end_date) }}</template>
+                        </el-table-column>
+                        <el-table-column label="上次执行" width="150">
+                            <template #default="{ row }">{{ fmtTime(row.last_run_at) }}</template>
+                        </el-table-column>
+                        <el-table-column label="状态" width="90">
+                            <template #default="{ row }"><el-tag size="small" type="info">已归档</el-tag></template>
+                        </el-table-column>
+                    </el-table>
+                    <div class="pager-bar">
+                        <el-pagination background layout="total, prev, pager, next" :total="archivedTotal"
+                                       v-model:current-page="archivedPage" :page-size="20" @current-change="loadArchived" />
+                    </div>
+                    <el-empty v-if="!archivedLoading && !archivedRows.length" description="暂无归档策略" :image-size="50" />
+                </div>
             </div>
 
             <el-dialog v-model="dialog" :title="form.id ? '编辑策略' : '新建策略'" width="520px">
@@ -830,7 +862,9 @@
         </div>`,
         data() {
             return {
-                rows: [], logs: [], apps: [], resourceOptions: [], loading: false,
+                rows: [], apps: [], resourceOptions: [], loading: false,
+                logs: [], logsLoading: false, logsPage: 1, logsTotal: 0,
+                archivedRows: [], archivedLoading: false, archivedPage: 1, archivedTotal: 0,
                 taskStatusMeta, itemStatusMeta, dialog: false,
                 historyVisible: false, historyRows: [], historyLoading: false, historyPolicyName: '',
                 historyDetailVisible: false, historyDetail: {},
@@ -872,8 +906,23 @@
             },
             load() {
                 this.loading = true;
-                api.listPolicies().then(r => { this.rows = r.items; }).finally(() => { this.loading = false; });
-                api.scheduleLogs().then(r => { this.logs = r.items; });
+                api.listPolicies({ archived: false, page: 1, page_size: 200 })
+                    .then(r => { this.rows = r.items; })
+                    .finally(() => { this.loading = false; });
+                this.loadLogs();
+                this.loadArchived();
+            },
+            loadLogs() {
+                this.logsLoading = true;
+                api.scheduleLogs({ page: this.logsPage, page_size: 20 })
+                    .then(r => { this.logs = r.items; this.logsTotal = r.total; })
+                    .finally(() => { this.logsLoading = false; });
+            },
+            loadArchived() {
+                this.archivedLoading = true;
+                api.listPolicies({ archived: true, page: this.archivedPage, page_size: 20 })
+                    .then(r => { this.archivedRows = r.items; this.archivedTotal = r.total; })
+                    .finally(() => { this.archivedLoading = false; });
             },
             loadOptions() {
                 api.listApps().then(r => { this.apps = r.items; });

@@ -14,7 +14,7 @@ from datetime import datetime
 from apscheduler.triggers.cron import CronTrigger
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
@@ -99,9 +99,27 @@ def _policy_out(db: Session, p: SchedulePolicy) -> dict:
 
 
 @router.get("")
-def list_policies(db: Session = Depends(get_db), _u=Depends(require_readonly)):
-    rows = db.scalars(select(SchedulePolicy).order_by(desc(SchedulePolicy.id))).all()
-    return {"items": [_policy_out(db, p) for p in rows]}
+def list_policies(archived: bool = Query(False, description="true=只返回终止期限已过的归档策略；false=只返回未过期策略"),
+                  page: int = Query(1, ge=1),
+                  page_size: int = Query(200, ge=1, le=1000),
+                  db: Session = Depends(get_db), _u=Depends(require_readonly)):
+    """策略列表：按 archived 区分活跃/归档（以 end_date 与当前时间比较推导，无需额外字段）。
+
+    归档策略 = end_date 非空且已过当前时间；活跃策略 = end_date 为空或未过期。
+    """
+    now = datetime.utcnow()
+    q = select(SchedulePolicy)
+    if archived:
+        q = q.where(SchedulePolicy.end_date.isnot(None), SchedulePolicy.end_date <= now)
+    else:
+        q = q.where(or_(SchedulePolicy.end_date.is_(None), SchedulePolicy.end_date > now))
+    total = len(db.scalars(q).all())
+    rows = db.scalars(q.order_by(desc(SchedulePolicy.id))
+                      .offset((page - 1) * page_size).limit(page_size)).all()
+    return {
+        "items": [_policy_out(db, p) for p in rows],
+        "total": total, "page": page, "page_size": page_size,
+    }
 
 
 @router.post("", status_code=201)
@@ -195,12 +213,19 @@ def run_policy_now(policy_id: int, request: Request,
 
 
 @router.get("/logs")
-def list_logs(limit: int = Query(100, ge=1, le=1000),
+def list_logs(page: int = Query(1, ge=1),
+              page_size: int = Query(20, ge=1, le=1000),
               db: Session = Depends(get_db), _u=Depends(require_readonly)):
-    rows = db.scalars(select(ScheduleLog).order_by(desc(ScheduleLog.id)).limit(limit)).all()
-    return {"items": [{
-        "id": r.id, "policy_id": r.policy_id, "policy_name": r.policy_name,
-        "task_id": r.task_id, "fired_at": r.fired_at, "status": r.status,
-        "total": r.total, "succeed": r.succeed, "failed": r.failed,
-        "skipped": r.skipped, "message": r.message,
-    } for r in rows]}
+    """最近执行记录，按 id 倒序分页（每页默认 20 条）。"""
+    total = db.scalar(select(func.count()).select_from(ScheduleLog)) or 0
+    rows = db.scalars(select(ScheduleLog).order_by(desc(ScheduleLog.id))
+                      .offset((page - 1) * page_size).limit(page_size)).all()
+    return {
+        "items": [{
+            "id": r.id, "policy_id": r.policy_id, "policy_name": r.policy_name,
+            "task_id": r.task_id, "fired_at": r.fired_at, "status": r.status,
+            "total": r.total, "succeed": r.succeed, "failed": r.failed,
+            "skipped": r.skipped, "message": r.message,
+        } for r in rows],
+        "total": total, "page": page, "page_size": page_size,
+    }

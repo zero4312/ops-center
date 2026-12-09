@@ -76,13 +76,13 @@
         closeTask: id => http.post('/operations/' + id + '/close'),
 
         // ---- 定时策略 ----
-        listPolicies: () => http.get('/schedules'),
+        listPolicies: p => http.get('/schedules', { params: p }),
         createPolicy: d => http.post('/schedules', d),
         updatePolicy: (id, d) => http.put('/schedules/' + id, d),
         deletePolicy: id => http.delete('/schedules/' + id),
         togglePolicy: id => http.post('/schedules/' + id + '/toggle'),
         runPolicy: id => http.post('/schedules/' + id + '/run'),
-        scheduleLogs: () => http.get('/schedules/logs'),
+        scheduleLogs: p => http.get('/schedules/logs', { params: p }),
 
         // ---- 用户与审计 ----
         listUsers: () => http.get('/users'),
