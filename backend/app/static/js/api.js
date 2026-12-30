@@ -81,7 +81,8 @@
         updatePolicy: (id, d) => http.put('/schedules/' + id, d),
         deletePolicy: id => http.delete('/schedules/' + id),
         togglePolicy: id => http.post('/schedules/' + id + '/toggle'),
-        runPolicy: id => http.post('/schedules/' + id + '/run'),
+        runPolicy: (id, actionId) => http.post('/schedules/' + id + '/run', null, { params: actionId ? { action_id: actionId } : {} }),
+        clonePolicy: (id, d) => http.post('/schedules/' + id + '/clone', d),
         scheduleLogs: p => http.get('/schedules/logs', { params: p }),
 
         // ---- 用户与审计 ----

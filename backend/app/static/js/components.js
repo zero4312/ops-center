@@ -14,6 +14,12 @@
         return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
     }
 
+    // 纯日期展示：生效范围是用户按日历选的本地日期，按原样取前 10 位，不做 UTC→本地转换
+    function fmtDate(s) {
+        if (!s) return '-';
+        return String(s).slice(0, 10);
+    }
+
     function fmtCron(cron) {
         if (!cron) return '-';
         const parts = cron.trim().split(/\s+/);
@@ -643,33 +649,46 @@
         <div>
             <h2 class="page-title">定时开关机</h2>
             <div class="oc-toolbar">
-                <span class="text-muted" style="font-size:13px">cron 为 5 段式（分 时 日 月 周），时区 Asia/Shanghai</span>
+                <span class="text-muted" style="font-size:13px">cron 为 5 段式（分 时 日 月 周），时区 Asia/Shanghai；生效开始自动取配置当天</span>
                 <div class="oc-spacer"></div>
                 <el-button type="primary" :icon="Plus" @click="openCreate" :disabled="me.role === 'readonly'">新建策略</el-button>
             </div>
             <div class="oc-card" style="padding:8px 0">
                 <el-table :data="rows" v-loading="loading" border size="small" stripe>
                     <el-table-column label="策略名称" prop="name" min-width="160" show-overflow-tooltip />
-                    <el-table-column label="动作" width="90">
+                    <el-table-column label="动作" width="110">
                         <template #default="{ row }">
-                            <el-tag size="small" :type="row.action === 'start' ? 'success' : 'danger'">{{ row.action_label }}</el-tag>
+                            <div style="display:flex;flex-direction:column;gap:3px">
+                                <el-tag v-for="(a, idx) in (row.actions || [])" :key="idx" size="small" :type="a.action === 'start' ? 'success' : 'danger'">{{ a.action_label }}</el-tag>
+                            </div>
                         </template>
                     </el-table-column>
                     <el-table-column label="目标" prop="target_desc" width="160" show-overflow-tooltip />
-                    <el-table-column label="执行时间" width="160">
+                    <el-table-column label="执行时间" width="180">
                         <template #default="{ row }">
-                            <span class="mono">{{ row.cron_expr }}</span>
-                            <div class="text-muted" style="font-size:12px">{{ fmtCron(row.cron_expr) }}</div>
+                            <div v-for="(a, idx) in (row.actions || [])" :key="idx" style="line-height:1.5">
+                                <span class="mono">{{ a.cron_expr }}</span>
+                                <span class="text-muted" style="font-size:11px"> {{ fmtCron(a.cron_expr) }}</span>
+                            </div>
                         </template>
                     </el-table-column>
                     <el-table-column label="下次执行" width="170">
-                        <template #default="{ row }">{{ fmtTime(row.next_run_at) }}</template>
-                    </el-table-column>
-                    <el-table-column label="终止期限" width="180">
                         <template #default="{ row }">
-                            <span v-if="row.end_date">{{ fmtTime(row.end_date) }}</span>
-                            <span v-else class="text-muted">长期有效</span>
+                            <div v-for="(a, idx) in (row.actions || [])" :key="idx" style="line-height:1.5">
+                                <span class="text-muted" style="font-size:11px">{{ a.action_label }}</span>
+                                {{ fmtTime(a.next_run_at) }}
+                            </div>
+                        </template>
+                    </el-table-column>
+                    <el-table-column label="生效范围" width="200">
+                        <template #default="{ row }">
+                            <div v-if="row.start_date || row.end_date" style="line-height:1.5">
+                                <span class="text-muted" style="font-size:11px">起</span> {{ row.start_date ? fmtDate(row.start_date) : '立即' }}<br>
+                                <span class="text-muted" style="font-size:11px">止</span> {{ row.end_date ? fmtDate(row.end_date) : '长期' }}
+                            </div>
+                            <span v-else class="text-muted">立即生效·长期有效</span>
                             <div v-if="row.end_date && isExpired(row.end_date)" style="font-size:12px;margin-top:2px"><el-tag size="small" type="info">已过期·已停用</el-tag></div>
+                            <div v-else-if="row.start_date && !isStarted(row.start_date)" style="font-size:12px;margin-top:2px"><el-tag size="small" type="warning">未到生效日</el-tag></div>
                         </template>
                     </el-table-column>
                     <el-table-column label="上次执行" width="170">
@@ -678,12 +697,6 @@
                             <div v-if="row.last_status" style="font-size:12px">
                                 <el-tag size="small" :type="(taskStatusMeta[row.last_status] || {}).type">{{ (taskStatusMeta[row.last_status] || {}).text }}</el-tag>
                             </div>
-                        </template>
-                    </el-table-column>
-                    <el-table-column label="启用" width="80">
-                        <template #default="{ row }">
-                            <el-switch :model-value="row.enabled" size="small" :disabled="me.role === 'readonly'"
-                                       @change="v => toggle(row, v)" />
                         </template>
                     </el-table-column>
                     <el-table-column label="操作" width="280" fixed="right">
@@ -728,20 +741,26 @@
                 <div class="oc-card" style="flex:1;min-width:0">
                     <h3 style="margin:0 0 12px;font-size:15px">归档记录<span class="text-muted" style="font-size:12px;font-weight:400;margin-left:8px">（终止期限已过的策略）</span></h3>
                     <el-table :data="archivedRows" border size="small" stripe v-loading="archivedLoading">
-                        <el-table-column label="策略名称" prop="name" min-width="150" show-overflow-tooltip />
-                        <el-table-column label="动作" width="90">
+                        <el-table-column label="策略名称" prop="name" min-width="130" show-overflow-tooltip />
+                        <el-table-column label="目标" prop="target_desc" min-width="130" show-overflow-tooltip />
+                        <el-table-column label="动作/执行时间" min-width="150">
                             <template #default="{ row }">
-                                <el-tag size="small" :type="row.action === 'start' ? 'success' : 'danger'">{{ row.action_label }}</el-tag>
+                                <div v-for="(a, idx) in (row.actions || [])" :key="idx" style="line-height:1.5">
+                                    <el-tag size="small" :type="a.action === 'start' ? 'success' : 'danger'">{{ a.action_label }}</el-tag>
+                                    <span class="mono" style="font-size:11px;margin-left:4px">{{ a.cron_expr }}</span>
+                                </div>
                             </template>
                         </el-table-column>
-                        <el-table-column label="终止期限" width="150">
-                            <template #default="{ row }">{{ fmtTime(row.end_date) }}</template>
+                        <el-table-column label="终止期限" width="140">
+                            <template #default="{ row }">{{ fmtDate(row.end_date) }}</template>
                         </el-table-column>
-                        <el-table-column label="上次执行" width="150">
-                            <template #default="{ row }">{{ fmtTime(row.last_run_at) }}</template>
-                        </el-table-column>
-                        <el-table-column label="状态" width="90">
+                        <el-table-column label="状态" width="80">
                             <template #default="{ row }"><el-tag size="small" type="info">已归档</el-tag></template>
+                        </el-table-column>
+                        <el-table-column label="操作" width="80" fixed="right">
+                            <template #default="{ row }">
+                                <el-button link type="primary" size="small" :disabled="me.role === 'readonly'" @click="openClone(row)">复制</el-button>
+                            </template>
                         </el-table-column>
                     </el-table>
                     <div class="pager-bar">
@@ -752,20 +771,15 @@
                 </div>
             </div>
 
-            <el-dialog v-model="dialog" :title="form.id ? '编辑策略' : '新建策略'" width="520px">
-                <el-form :model="form" label-width="110px">
-                    <el-form-item label="策略名称"><el-input v-model="form.name" placeholder="如：每日 09:00 开机" /></el-form-item>
-                    <el-form-item label="动作">
-                        <el-radio-group v-model="form.action">
-                            <el-radio-button value="start">开机</el-radio-button>
-                            <el-radio-button value="stop">节省关机</el-radio-button>
-                        </el-radio-group>
-                    </el-form-item>
+            <el-dialog v-model="dialog" :title="form.id ? '编辑任务' : '新建任务'" width="720px">
+                <el-form :model="form" label-width="100px">
+                    <el-form-item label="任务名称"><el-input v-model="form.name" placeholder="如：测试环境工作日开关机" /></el-form-item>
                     <el-form-item label="作用范围">
                         <el-radio-group v-model="form.scope">
                             <el-radio-button value="app">按应用</el-radio-button>
                             <el-radio-button value="resource">指定资源</el-radio-button>
                         </el-radio-group>
+                        <span class="text-muted" style="font-size:12px;margin-left:10px">同一任务的多个动作共享这批实例</span>
                     </el-form-item>
                     <el-form-item v-if="form.scope === 'app'" label="目标应用">
                         <el-select v-model="form.target_app_id" filterable placeholder="选择应用" style="width:100%">
@@ -777,39 +791,93 @@
                             <el-option v-for="r in resourceOptions" :key="r.id" :label="r.resource_name" :value="r.id" />
                         </el-select>
                     </el-form-item>
-                    <el-form-item label="cron 模式">
-                        <el-radio-group v-model="form.cronMode">
-                            <el-radio-button value="simple">下拉选择</el-radio-button>
-                            <el-radio-button value="advanced">高级表达式</el-radio-button>
-                        </el-radio-group>
-                    </el-form-item>
-                    <el-form-item label="执行时间" v-if="form.cronMode === 'simple'">
-                        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-                            <span class="text-muted">分</span><el-select v-model="form.cronMin" style="width:86px"><el-option v-for="o in minuteOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
-                            <span class="text-muted">时</span><el-select v-model="form.cronHour" style="width:86px"><el-option v-for="o in hourOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
-                            <span class="text-muted">日</span><el-select v-model="form.cronDay" style="width:86px"><el-option v-for="o in dayOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
-                            <span class="text-muted">月</span><el-select v-model="form.cronMonth" style="width:86px"><el-option v-for="o in monthOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
-                            <span class="text-muted">周</span><el-select v-model="form.cronDow" style="width:120px"><el-option v-for="o in dowOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
+                    <el-form-item label="动作列表">
+                        <div style="width:100%">
+                            <div v-for="(act, idx) in form.actions" :key="idx" class="act-row">
+                                <el-select v-model="act.action" style="width:100px">
+                                    <el-option label="开机" value="start" />
+                                    <el-option label="关机" value="stop" />
+                                </el-select>
+                                <el-radio-group v-model="act.cronMode" size="small">
+                                    <el-radio-button value="simple">下拉</el-radio-button>
+                                    <el-radio-button value="advanced">表达式</el-radio-button>
+                                </el-radio-group>
+                                <template v-if="act.cronMode === 'simple'">
+                                    <el-select v-model="act.cronMin" style="width:66px"><el-option v-for="o in minuteOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
+                                    <el-select v-model="act.cronHour" style="width:66px"><el-option v-for="o in hourOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
+                                    <el-select v-model="act.cronDay" style="width:68px"><el-option v-for="o in dayOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
+                                    <el-select v-model="act.cronMonth" style="width:68px"><el-option v-for="o in monthOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
+                                    <el-select v-model="act.cronDow" style="width:100px"><el-option v-for="o in dowOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
+                                    <span class="mono text-muted" style="font-size:11px">{{ fmtCron(actCron(act)) }}</span>
+                                </template>
+                                <el-input v-else v-model="act.cron_expr" placeholder="0 9 * * 1-5" style="width:200px" />
+                                <el-button link type="danger" size="small" :disabled="form.actions.length <= 1" @click="removeAct(idx)">删除</el-button>
+                            </div>
+                            <el-button size="small" @click="addAct">+ 添加动作</el-button>
                         </div>
-                        <div class="text-muted" style="font-size:12px;margin-top:4px">当前表达式：<span class="mono">{{ buildCron() }}</span>（{{ fmtCron(buildCron()) }}）</div>
                     </el-form-item>
-                    <el-form-item label="cron 表达式" v-else>
-                        <el-input v-model="form.cron_expr" placeholder="0 9 * * 1-5">
-                            <template #append>Asia/Shanghai</template>
-                        </el-input>
-                        <div class="text-muted" style="font-size:12px;margin-top:4px">当前解析：{{ fmtCron(form.cron_expr) }}</div>
-                    </el-form-item>
-                    <el-form-item label="终止期限">
-                        <el-date-picker v-model="form.end_date" type="datetime"
-                            value-format="YYYY-MM-DD HH:mm:ss" format="YYYY-MM-DD HH:mm:ss"
-                            placeholder="留空 = 长期有效" :clearable="true" style="width:100%" />
-                        <div class="text-muted" style="font-size:12px;margin-top:4px">到期后将自动停用该策略；留空表示长期有效</div>
+                    <el-form-item label="结束日期">
+                        <el-date-picker v-model="form.end_date" type="date"
+                            value-format="YYYY-MM-DD" format="YYYY-MM-DD"
+                            placeholder="选择结束日期（当天 23:59 失效）" :clearable="true" style="width:100%" />
+                        <div class="text-muted" style="font-size:12px;margin-top:4px">生效开始自动取配置当天；留空 = 长期有效，到期后自动归档</div>
                     </el-form-item>
                     <el-form-item label="备注"><el-input v-model="form.remark" type="textarea" :rows="2" /></el-form-item>
                 </el-form>
                 <template #footer>
                     <el-button @click="dialog = false">取消</el-button>
                     <el-button type="primary" @click="save">保存</el-button>
+                </template>
+            </el-dialog>
+
+            <el-dialog v-model="cloneDialog" title="复制任务" width="620px">
+                <div class="text-muted" style="font-size:13px;margin-bottom:12px">将复刻「{{ cloneSource.name }}」的所有动作与目标实例，只需设定新的执行时间与结束日期。新任务创建后直接启用。</div>
+                <el-form :model="cloneForm" label-width="100px">
+                    <el-form-item label="新任务名称"><el-input v-model="cloneForm.name" /></el-form-item>
+                    <el-form-item label="动作列表">
+                        <div style="width:100%">
+                            <div v-for="(act, idx) in cloneForm.actions" :key="idx" class="act-row">
+                                <el-tag size="small" :type="act.action === 'start' ? 'success' : 'danger'" style="width:60px;text-align:center">{{ act.action === 'start' ? '开机' : '关机' }}</el-tag>
+                                <el-radio-group v-model="act.cronMode" size="small">
+                                    <el-radio-button value="simple">下拉</el-radio-button>
+                                    <el-radio-button value="advanced">表达式</el-radio-button>
+                                </el-radio-group>
+                                <template v-if="act.cronMode === 'simple'">
+                                    <el-select v-model="act.cronMin" style="width:66px"><el-option v-for="o in minuteOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
+                                    <el-select v-model="act.cronHour" style="width:66px"><el-option v-for="o in hourOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
+                                    <el-select v-model="act.cronDay" style="width:68px"><el-option v-for="o in dayOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
+                                    <el-select v-model="act.cronMonth" style="width:68px"><el-option v-for="o in monthOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
+                                    <el-select v-model="act.cronDow" style="width:100px"><el-option v-for="o in dowOptions" :key="o.v" :label="o.l" :value="o.v" /></el-select>
+                                    <span class="mono text-muted" style="font-size:11px">{{ fmtCron(actCron(act)) }}</span>
+                                </template>
+                                <el-input v-else v-model="act.cron_expr" placeholder="0 9 * * 1-5" style="width:200px" />
+                            </div>
+                        </div>
+                    </el-form-item>
+                    <el-form-item label="结束日期">
+                        <el-date-picker v-model="cloneForm.end_date" type="date"
+                            value-format="YYYY-MM-DD" format="YYYY-MM-DD"
+                            placeholder="选择结束日期（当天 23:59 失效）" :clearable="true" style="width:100%" />
+                        <div class="text-muted" style="font-size:12px;margin-top:4px">生效开始自动取配置当天；留空 = 长期有效</div>
+                    </el-form-item>
+                </el-form>
+                <template #footer>
+                    <el-button @click="cloneDialog = false">取消</el-button>
+                    <el-button type="primary" @click="doClone">确认复制</el-button>
+                </template>
+            </el-dialog>
+
+            <el-dialog v-model="runDialog" :title="'立即执行 · ' + runPolicyName" width="420px">
+                <el-form label-width="90px">
+                    <el-form-item label="选择动作">
+                        <el-select v-model="runActionId" style="width:100%">
+                            <el-option v-for="a in (runActions || [])" :key="a.id || a.cron_expr" :label="a.action_label + '（' + a.cron_expr + '）'" :value="a.id" />
+                        </el-select>
+                    </el-form-item>
+                </el-form>
+                <template #footer>
+                    <el-button @click="runDialog = false">取消</el-button>
+                    <el-button type="primary" @click="confirmRun">执行</el-button>
                 </template>
             </el-dialog>
 
@@ -866,6 +934,8 @@
                 logs: [], logsLoading: false, logsPage: 1, logsTotal: 0,
                 archivedRows: [], archivedLoading: false, archivedPage: 1, archivedTotal: 0,
                 taskStatusMeta, itemStatusMeta, dialog: false,
+                cloneDialog: false, cloneForm: { name: '', end_date: null, actions: [] }, cloneSource: {},
+                runDialog: false, runPolicyId: null, runPolicyName: '', runActions: [], runActionId: null,
                 historyVisible: false, historyRows: [], historyLoading: false, historyPolicyName: '',
                 historyDetailVisible: false, historyDetail: {},
                 form: this.blankForm(),
@@ -886,24 +956,51 @@
             };
         },
         methods: {
-            fmtTime, fmtCron,
-            buildCron() {
-                return `${this.form.cronMin} ${this.form.cronHour} ${this.form.cronDay} ${this.form.cronMonth} ${this.form.cronDow}`;
+            fmtTime, fmtCron, fmtDate,
+            actCron(act) {
+                if (act.cronMode === 'advanced') return (act.cron_expr || '').trim();
+                return `${act.cronMin} ${act.cronHour} ${act.cronDay || '*'} ${act.cronMonth || '*'} ${act.cronDow}`;
             },
             isExpired(endDate) {
                 const d = new Date(String(endDate).replace(' ', 'T'));
                 return !!d && d < new Date();
             },
+            isStarted(startDate) {
+                if (!startDate) return true;
+                const d = new Date(String(startDate).replace(' ', 'T'));
+                return !!d && d <= new Date();
+            },
+            blankAct(action) {
+                return {
+                    action: action || 'start', cronMode: 'simple',
+                    cronMin: action === 'stop' ? '0' : '0',
+                    cronHour: action === 'stop' ? '20' : '9',
+                    cronDay: '*', cronMonth: '*', cronDow: '*',
+                    cron_expr: action === 'stop' ? '0 20 * * *' : '0 9 * * *',
+                };
+            },
+            // 从后端动作对象解析为前端表单动作（识别 simple/advanced）
+            actFromRow(a) {
+                if (!a) return this.blankAct('start');
+                const segs = (a.cron_expr || '* * * * *').trim().split(/\s+/);
+                const isSimple = segs.length === 5 && segs.every(s => /^(\*|\d+|\d+-\d+)$/.test(s));
+                return {
+                    action: a.action, cronMode: isSimple ? 'simple' : 'advanced',
+                    cronMin: segs[0] || '*', cronHour: segs[1] || '*',
+                    cronDay: segs[2] || '*', cronMonth: segs[3] || '*', cronDow: segs[4] || '*',
+                    cron_expr: a.cron_expr,
+                };
+            },
             blankForm() {
                 return {
-                    id: null, name: '', action: 'start', scope: 'app',
+                    id: null, name: '', scope: 'app',
                     target_app_id: null, target_resource_ids: [],
-                    cronMode: 'simple',
-                    cronMin: '0', cronHour: '9', cronDay: '*', cronMonth: '*', cronDow: '*',
-                    cron_expr: '0 9 * * *',
+                    actions: [this.blankAct('start')],
                     end_date: null, remark: ''
                 };
             },
+            addAct() { this.form.actions.push(this.blankAct('stop')); },
+            removeAct(idx) { if (this.form.actions.length > 1) this.form.actions.splice(idx, 1); },
             load() {
                 this.loading = true;
                 api.listPolicies({ archived: false, page: 1, page_size: 200 })
@@ -933,28 +1030,28 @@
                 this.dialog = true;
             },
             openEdit(row) {
-                const segs = (row.cron_expr || '* * * * *').trim().split(/\s+/);
-                const isSimple = segs.length === 5 && segs.every(s => /^(\*|\d+|\d+-\d+)$/.test(s));
+                const acts = (row.actions && row.actions.length)
+                    ? row.actions.map(a => this.actFromRow(a))
+                    : [this.actFromRow({ action: row.action, cron_expr: row.cron_expr })];
                 this.form = {
-                    id: row.id, name: row.name, action: row.action, scope: row.scope,
+                    id: row.id, name: row.name, scope: row.scope,
                     target_app_id: row.target_app_id, target_resource_ids: row.target_resource_ids || [],
-                    cronMode: isSimple ? 'simple' : 'advanced',
-                    cronMin: segs[0] || '*', cronHour: segs[1] || '*',
-                    cronDay: segs[2] || '*', cronMonth: segs[3] || '*', cronDow: segs[4] || '*',
-                    cron_expr: row.cron_expr,
-                    end_date: row.end_date ? String(row.end_date).replace('T', ' ').slice(0, 19) : null,
+                    actions: acts,
+                    end_date: row.end_date ? String(row.end_date).slice(0, 10) : null,
                     remark: row.remark
                 };
                 this.dialog = true;
             },
             save() {
-                const cron = this.form.cronMode === 'simple'
-                    ? `${this.form.cronMin} ${this.form.cronHour} ${this.form.cronDay} ${this.form.cronMonth} ${this.form.cronDow}`
-                    : (this.form.cron_expr || '').trim();
+                if (!this.form.name) { this.$message.warning('请填写任务名称'); return; }
+                const actions = this.form.actions.map(a => ({
+                    action: a.action, cron_expr: this.actCron(a),
+                    enabled: true, ordered: a.action === 'start',
+                }));
                 const payload = {
-                    name: this.form.name, action: this.form.action, scope: this.form.scope,
-                    cron_expr: cron, remark: this.form.remark,
-                    end_date: this.form.end_date || null
+                    name: this.form.name, scope: this.form.scope,
+                    actions, remark: this.form.remark,
+                    end_date: this.form.end_date ? this.form.end_date + ' 23:59:59' : null
                 };
                 if (this.form.scope === 'app') payload.target_app_id = this.form.target_app_id;
                 else payload.target_resource_ids = this.form.target_resource_ids;
@@ -965,19 +1062,62 @@
                     this.$message.success('已保存');
                     this.dialog = false;
                     this.load();
-                });
+                }).catch(err => { this.$message.error('保存失败：' + (err.message || err)); });
             },
-            toggle(row, v) {
-                api.togglePolicy(row.id).then(() => { this.load(); });
+            openClone(row) {
+                const acts = (row.actions && row.actions.length)
+                    ? row.actions.map(a => this.actFromRow(a))
+                    : [this.actFromRow({ action: row.action, cron_expr: row.cron_expr })];
+                this.cloneSource = row;
+                this.cloneForm = {
+                    name: row.name + '(副本)',
+                    end_date: row.end_date ? String(row.end_date).slice(0, 10) : null,
+                    actions: acts,
+                };
+                this.cloneDialog = true;
             },
-            runNow(row) {
-                this.$confirm(`立即执行策略「${row.name}」吗？`, '提示', { type: 'warning' }).then(() => {
-                    return api.runPolicy(row.id);
+            doClone() {
+                if (!this.cloneForm.name) { this.$message.warning('请填写新任务名称'); return; }
+                const actions = this.cloneForm.actions.map(a => ({
+                    action: a.action, cron_expr: this.actCron(a),
+                    enabled: true, ordered: a.action === 'start',
+                }));
+                api.clonePolicy(this.cloneSource.id, {
+                    name: this.cloneForm.name,
+                    end_date: this.cloneForm.end_date ? this.cloneForm.end_date + ' 23:59:59' : null,
+                    actions
                 }).then(r => {
                     this.$message.success(r.message);
+                    this.cloneDialog = false;
+                    this.load();
+                }).catch(err => { this.$message.error('复制失败：' + (err.message || err)); });
+            },
+            runNow(row) {
+                const acts = row.actions || [];
+                if (acts.length <= 1) {
+                    const aid = acts.length === 1 ? acts[0].id : null;
+                    this.$confirm(`立即执行${acts.length ? acts[0].action_label + '·' : ''}「${row.name}」吗？`, '提示', { type: 'warning' }).then(() => {
+                        return api.runPolicy(row.id, aid);
+                    }).then(r => {
+                        this.$message.success(r.message);
+                        this.$emit('task-created');
+                        this.load();
+                    }).catch(() => {});
+                } else {
+                    this.runPolicyId = row.id;
+                    this.runPolicyName = row.name;
+                    this.runActions = acts;
+                    this.runActionId = acts[0].id;
+                    this.runDialog = true;
+                }
+            },
+            confirmRun() {
+                api.runPolicy(this.runPolicyId, this.runActionId).then(r => {
+                    this.$message.success(r.message);
+                    this.runDialog = false;
                     this.$emit('task-created');
                     this.load();
-                }).catch(() => {});
+                }).catch(err => { this.$message.error('执行失败：' + (err.message || err)); });
             },
             remove(row) {
                 this.$confirm(`删除策略「${row.name}」？`, '警告', { type: 'warning' }).then(() => {

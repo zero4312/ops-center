@@ -41,6 +41,9 @@ def run_column_migrations(engine) -> list[str]:
         "cloud_accounts": [
             ("last_sync_msg", "ALTER TABLE cloud_accounts ADD COLUMN last_sync_msg TEXT NULL"),
         ],
+        "schedule_policies": [
+            ("start_date", "ALTER TABLE schedule_policies ADD COLUMN start_date DATETIME NULL"),
+        ],
     }
     added: list[str] = []
     existing_tables = set(inspect(engine).get_table_names())

@@ -258,6 +258,7 @@ class SchedulePolicy(Base):
     cron_expr: Mapped[str] = mapped_column(String(64), nullable=False, comment="5 段标准 cron")
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Shanghai")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    start_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="生效开始时间，为空表示立即生效")
     end_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="策略失效时间，为空表示长期有效")
 
     # 顺序控制：开机 RDS→ECS；关机 ECS→RDS
@@ -271,6 +272,34 @@ class SchedulePolicy(Base):
     remark: Mapped[str] = mapped_column(String(255), default="")
     created_by: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    # 一个任务可含多个动作（开机/关机），共享任务级的目标实例/范围/终止期限。
+    actions: Mapped[list["SchedulePolicyAction"]] = relationship(
+        back_populates="policy", cascade="all, delete-orphan",
+        order_by="SchedulePolicyAction.id",
+    )
+
+
+class SchedulePolicyAction(Base):
+    """定时任务的单个动作（一个任务可含开机/关机等多个动作，共享任务级实例）。
+
+    存量单动作策略没有子表记录，调度器回退读 SchedulePolicy 上的 action/cron_expr。
+    """
+    __tablename__ = "schedule_policy_actions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    policy_id: Mapped[int] = mapped_column(Integer, ForeignKey("schedule_policies.id", ondelete="CASCADE"), nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(16), nullable=False, comment="start | stop")
+    cron_expr: Mapped[str] = mapped_column(String(64), nullable=False, comment="5 段标准 cron")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    ordered: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_status: Mapped[str] = mapped_column(String(16), default="")
+    last_task_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    policy: Mapped["SchedulePolicy"] = relationship(back_populates="actions")
 
 
 # ---------------------------------------------------------------------------

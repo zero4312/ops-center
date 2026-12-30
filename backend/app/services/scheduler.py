@@ -24,7 +24,7 @@ from ..core.config import settings
 from ..core.database import SessionLocal, engine
 from ..models.models import (
     Application, ItemStatus, OperationTask, Resource, ScheduleLog, SchedulePolicy,
-    SystemSetting, TaskItem, TaskStatus, utcnow,
+    SchedulePolicyAction, SystemSetting, TaskItem, TaskStatus, utcnow,
 )
 
 logger = logging.getLogger("opscenter.scheduler")
@@ -42,8 +42,11 @@ def _now() -> datetime:
 # ---------------------------------------------------------------------------
 # 任务执行体
 # ---------------------------------------------------------------------------
-def _run_policy(policy_id: int) -> None:
-    """定时策略触发：组装资源清单并执行开关机。"""
+def _run_policy(policy_id: int, action_id: int | None = None) -> None:
+    """定时策略触发：组装资源清单并执行指定动作（多动作任务的单个动作）。
+
+    action_id 为空时回退到主表单动作（兼容存量单动作策略）。
+    """
     from .executor import create_task  # 延迟导入，避免循环依赖
 
     db: Session = SessionLocal()
@@ -53,29 +56,55 @@ def _run_policy(policy_id: int) -> None:
             logger.warning("策略 %s 不存在或已禁用，跳过", policy_id)
             return
 
-        # 策略失效时间检查
-        if policy.end_date and datetime.utcnow() > policy.end_date:
+        # 生效范围检查：未到开始时间不执行；已过失效时间跳过并自动停用
+        now_utc = datetime.utcnow()
+        if policy.start_date and now_utc < policy.start_date:
+            logger.info("策略 %s 尚未到生效开始时间，跳过", policy.name)
+            return
+        if policy.end_date and now_utc > policy.end_date:
             logger.warning("策略 %s 已过失效时间，跳过并自动停用", policy.name)
             policy.enabled = False
             db.commit()
             return
+
+        # 确定动作：优先子表指定动作，否则回退主表单动作
+        action_obj = None
+        if action_id is not None:
+            action_obj = db.get(SchedulePolicyAction, action_id)
+        if action_obj is not None:
+            action = action_obj.action
+            ordered = action_obj.ordered
+            if not action_obj.enabled:
+                logger.info("策略 %s 动作 %s 已禁用，跳过", policy.name, action_obj.id)
+                return
+        else:
+            action = policy.action
+            ordered = policy.ordered
 
         resources = _resolve_policy_resources(db, policy)
         if not resources:
             logger.info("策略 %s 命中 0 个资源，跳过", policy.name)
             return
 
-        create_task(
+        task = create_task(
             db=db,
-            action=policy.action,
+            action=action,
             resources=resources,
             operator=f"schedule:{policy.name}",
             trigger="schedule",
             policy_id=policy.id,
             target_app_id=policy.target_app_id,
-            ordered=policy.ordered,
+            ordered=ordered,
         )
-        logger.info("策略 %s 已触发：%s %d 个资源", policy.name, policy.action, len(resources))
+        now = _now()
+        # 运行状态回写：动作级（若有）+ 策略级镜像
+        targets = [t for t in ([action_obj, policy]) if t is not None]
+        for t in targets:
+            t.last_run_at = now
+            t.last_status = task.status
+            t.last_task_id = task.id
+        db.commit()
+        logger.info("策略 %s 已触发：%s %d 个资源", policy.name, action, len(resources))
     except Exception as exc:  # noqa: BLE001
         logger.exception("定时策略 %s 执行异常：%s", policy_id, exc)
     finally:
@@ -134,12 +163,18 @@ def reconcile_running_sessions(db: Session) -> int:
     OperationTask.closed_at，导致开机会话一直停留在「运行中」。本函数在
     sync_all 之后调用，依据各实例最新云状态做闭环。
 
+    仅处理手动开机会话（trigger='manual'）：定时策略产生的开机任务
+    （trigger='schedule'）属周期性调度，自身有执行日志与归档机制，不写
+    closed_at，若纳入对账会在次日同步时被误判为「未关闭会话」而归档，
+    产生系统自动关机的噪音记录。
+
     判定规则（已与用户确认）：会话下全部目标实例均已 stopped（或云上已释放
     deleted_on_cloud）才归档；只要任一实例仍在运行，会话保持运行中。
     """
     sessions = db.scalars(
         select(OperationTask).where(
             OperationTask.action == "start",
+            OperationTask.trigger == "manual",
             OperationTask.closed_at.is_(None),
         )
     ).all()
@@ -226,8 +261,12 @@ def _auto_close_session(db: Session, task: OperationTask, resources: list, now) 
 # ---------------------------------------------------------------------------
 # 调度器生命周期
 # ---------------------------------------------------------------------------
-def _parse_cron(expr: str, tz: str) -> CronTrigger:
-    """解析 5 段 cron（分 时 日 月 周）。"""
+def _parse_cron(expr: str, tz: str, start_date=None, end_date=None) -> CronTrigger:
+    """解析 5 段 cron（分 时 日 月 周），并施加生效范围约束。
+
+    start_date/end_date 必须传给 CronTrigger 本身；若作为 add_job 的 trigger_args
+    传入，由于这里用的是 CronTrigger 实例，APScheduler 会忽略这些参数。
+    """
     parts = (expr or "").split()
     if len(parts) != 5:
         raise ValueError(f"cron 表达式必须是 5 段（分 时 日 月 周），当前为：{expr}")
@@ -235,6 +274,7 @@ def _parse_cron(expr: str, tz: str) -> CronTrigger:
     return CronTrigger(
         minute=minute, hour=hour, day=day, month=month,
         day_of_week=day_of_week, timezone=tz or "Asia/Shanghai",
+        start_date=start_date, end_date=end_date,
     )
 
 
@@ -247,10 +287,23 @@ def sync_policy_jobs() -> None:
     db: Session = SessionLocal()
     try:
         policies = db.scalars(select(SchedulePolicy)).all()
-        desired: dict[str, SchedulePolicy] = {}
+        # desired: job_id -> (policy, action_obj|None, cron_expr, action_label)
+        desired: dict[str, tuple] = {}
         for p in policies:
-            if p.enabled:
-                desired[f"{JOB_PREFIX}{p.id}"] = p
+            if not p.enabled:
+                continue
+            if p.actions:
+                for a in p.actions:
+                    if not a.enabled:
+                        continue
+                    job_id = f"{JOB_PREFIX}{p.id}_a{a.id}"
+                    desired[job_id] = (p, a, a.cron_expr,
+                                       "开机" if a.action == "start" else "关机")
+            else:
+                # 存量单动作策略：无子表，回退主表单动作
+                job_id = f"{JOB_PREFIX}{p.id}"
+                desired[job_id] = (p, None, p.cron_expr,
+                                   "开机" if p.action == "start" else "关机")
 
         existing = {job.id for job in sched.get_jobs() if str(job.id).startswith(JOB_PREFIX)}
 
@@ -259,34 +312,44 @@ def sync_policy_jobs() -> None:
             sched.remove_job(job_id)
 
         # 新增 / 更新
-        for job_id, p in desired.items():
+        for job_id, (p, action_obj, cron_expr, action_label) in desired.items():
             try:
-                trigger = _parse_cron(p.cron_expr, p.timezone)
+                trigger = _parse_cron(cron_expr, p.timezone, p.start_date, p.end_date)
             except Exception as exc:  # noqa: BLE001
-                logger.error("策略 %s 的 cron 表达式非法（%s）：%s", p.name, p.cron_expr, exc)
+                logger.error("策略 %s 的 cron 表达式非法（%s）：%s", p.name, cron_expr, exc)
                 continue
 
+            args = [p.id] + ([action_obj.id] if action_obj is not None else [])
             sched.add_job(
                 _run_policy,
                 trigger=trigger,
                 id=job_id,
-                args=[p.id],
-                name=f"[{p.action}] {p.name}",
+                args=args,
+                name=f"[{action_label}] {p.name}",
                 replace_existing=True,
                 misfire_grace_time=3600,
                 coalesce=True,
                 max_instances=1,
-                end_date=p.end_date,
             )
 
             # 回写下次执行时间（统一转为 UTC naive 落库）
             job = sched.get_job(job_id)
-            if job and job.next_run_time:
-                p.next_run_at = job.next_run_time.astimezone(timezone.utc).replace(tzinfo=None)
-        # 停用的策略清空 next_run_at
+            next_run = (job.next_run_time.astimezone(timezone.utc).replace(tzinfo=None)
+                        if job and job.next_run_time else None)
+            if action_obj is not None:
+                action_obj.next_run_at = next_run
+            else:
+                p.next_run_at = next_run
+        # 停用的策略及其动作清空 next_run_at
         for p in policies:
             if not p.enabled:
                 p.next_run_at = None
+                for a in p.actions:
+                    a.next_run_at = None
+            else:
+                for a in p.actions:
+                    if not a.enabled:
+                        a.next_run_at = None
         db.commit()
     finally:
         db.close()
@@ -337,8 +400,8 @@ def get_scheduler() -> BackgroundScheduler | None:
     return _scheduler
 
 
-def trigger_policy_now(policy_id: int) -> int | None:
-    """立即执行一次策略，返回新建的 task_id。"""
+def trigger_policy_now(policy_id: int, action_id: int | None = None) -> int | None:
+    """立即执行一次策略的指定动作，返回新建的 task_id。"""
     from .executor import create_task
 
     db: Session = SessionLocal()
@@ -346,14 +409,17 @@ def trigger_policy_now(policy_id: int) -> int | None:
         policy = db.get(SchedulePolicy, policy_id)
         if policy is None:
             return None
+        action_obj = db.get(SchedulePolicyAction, action_id) if action_id is not None else None
+        action = action_obj.action if action_obj is not None else policy.action
+        ordered = action_obj.ordered if action_obj is not None else policy.ordered
         resources = _resolve_policy_resources(db, policy)
         if not resources:
             return None
         task = create_task(
-            db=db, action=policy.action, resources=resources,
+            db=db, action=action, resources=resources,
             operator=f"manual:{policy.name}", trigger="schedule",
             policy_id=policy.id, target_app_id=policy.target_app_id,
-            ordered=policy.ordered,
+            ordered=ordered,
         )
         return task.id
     finally:
