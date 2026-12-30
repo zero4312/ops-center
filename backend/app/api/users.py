@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
@@ -133,7 +133,9 @@ def reset_password(user_id: int, body: ResetPwdIn, request: Request,
 def list_audit_logs(
     action: str | None = Query(None),
     username: str | None = Query(None),
-    limit: int = Query(200, ge=1, le=2000),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+    limit: int | None = Query(None, ge=1, le=2000, description="兼容旧调用：仅传 limit 时取最新 N 条"),
     db: Session = Depends(get_db), _u=Depends(require_readonly),
 ):
     stmt = select(AuditLog)
@@ -141,9 +143,21 @@ def list_audit_logs(
         stmt = stmt.where(AuditLog.action == action)
     if username:
         stmt = stmt.where(AuditLog.username == username)
-    rows = db.scalars(stmt.order_by(desc(AuditLog.id)).limit(limit)).all()
-    return {"items": [{
-        "id": r.id, "username": r.username, "action": r.action,
-        "target": r.target, "detail": r.detail, "client_ip": r.client_ip,
-        "result": r.result, "created_at": r.created_at,
-    } for r in rows]}
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    q = stmt.order_by(desc(AuditLog.id))
+    if limit is not None:
+        rows = db.scalars(q.limit(limit)).all()
+        effective_size = limit
+    else:
+        rows = db.scalars(q.offset((page - 1) * page_size).limit(page_size)).all()
+        effective_size = page_size
+    return {
+        "items": [{
+            "id": r.id, "username": r.username, "action": r.action,
+            "target": r.target, "detail": r.detail, "client_ip": r.client_ip,
+            "result": r.result, "created_at": r.created_at,
+        } for r in rows],
+        "total": total,
+        "page": page,
+        "page_size": effective_size,
+    }

@@ -1412,10 +1412,10 @@
         <div>
             <h2 class="page-title">审计日志</h2>
             <div class="oc-toolbar">
-                <el-input v-model="q.username" placeholder="操作人" clearable style="width:160px" @keyup.enter="load" @clear="load" />
-                <el-input v-model="q.action" placeholder="动作（start/stop/login...）" clearable style="width:220px" @keyup.enter="load" @clear="load" />
-                <el-button :icon="Search" @click="load">查询</el-button>
-                <el-button :icon="Refresh" @click="load">刷新</el-button>
+                <el-input v-model="q.username" placeholder="操作人" clearable style="width:160px" @keyup.enter="load(true)" @clear="load(true)" />
+                <el-input v-model="q.action" placeholder="动作（start/stop/login...）" clearable style="width:220px" @keyup.enter="load(true)" @clear="load(true)" />
+                <el-button :icon="Search" @click="load(true)">查询</el-button>
+                <el-button :icon="Refresh" @click="load(true)">刷新</el-button>
             </div>
             <div class="oc-card" style="padding:8px 0">
                 <el-table :data="rows" v-loading="loading" border size="small" stripe>
@@ -1433,18 +1433,30 @@
                         </template>
                     </el-table-column>
                 </el-table>
+                <div class="pager-bar">
+                    <el-pagination background layout="total, prev, pager, next" :total="total"
+                                   v-model:current-page="page" :page-size="pageSize"
+                                   @current-change="p => load(false, p)" />
+                </div>
             </div>
         </div>`,
         data() {
-            return { rows: [], loading: false, q: { username: '', action: '' } };
+            return { rows: [], loading: false, total: 0, page: 1, pageSize: 20, q: { username: '', action: '' } };
         },
         methods: {
             fmtTime,
-            load() {
+            load(reset = false, targetPage = null) {
+                if (reset) this.page = 1;
+                else if (targetPage) this.page = targetPage;
                 this.loading = true;
-                api.auditLogs({ username: this.q.username || undefined, action: this.q.action || undefined, limit: 300 })
-                    .then(r => { this.rows = r.items; })
-                    .finally(() => { this.loading = false; });
+                api.auditLogs({
+                    username: this.q.username || undefined,
+                    action: this.q.action || undefined,
+                    page: this.page, page_size: this.pageSize
+                }).then(r => {
+                    this.rows = r.items || [];
+                    this.total = r.total || 0;
+                }).finally(() => { this.loading = false; });
             }
         },
         mounted() { this.load(); }

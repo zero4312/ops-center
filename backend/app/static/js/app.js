@@ -29,6 +29,8 @@
             const currentEnv = ref('');
             const runningCount = ref(0);
             const syncing = ref(false);
+            // 侧边栏分组折叠状态：{ 分组标题: true=已折叠 }
+            const collapsedGroups = ref({});
 
             const loginForm = ref({ username: 'admin', password: '' });
             const loginLoading = ref(false);
@@ -142,6 +144,9 @@
 
             function onAppChange() { /* 子组件 watch appId 自动刷新 */ }
             function onEnvChange() { /* 子组件 watch env 自动刷新 */ }
+            function toggleGroup(title) {
+                collapsedGroups.value = { ...collapsedGroups.value, [title]: !collapsedGroups.value[title] };
+            }
 
             function onUserCommand(cmd) {
                 if (cmd === 'logout') logout();
@@ -176,8 +181,8 @@
 
             return {
                 isLogin, me, view, apps, envs, currentAppId, currentEnv, runningCount, syncing,
-                loginForm, loginLoading, pwdDialog, pwdForm, menus, viewComponent,
-                doLogin, logout, loadApps, syncAll, go, onAppChange, onEnvChange,
+                collapsedGroups, loginForm, loginLoading, pwdDialog, pwdForm, menus, viewComponent,
+                doLogin, logout, loadApps, syncAll, go, onAppChange, onEnvChange, toggleGroup,
                 onUserCommand, doChangePwd, pollRunning,
                 roleLabel: r => ROLE_LABELS[r] || r,
                 roleTagType: r => ROLE_TAG[r] || 'info'
